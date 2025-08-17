@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"log"
+	"net/http"
+
 	"github.com/gorilla/mux"
 	"github.com/gorilla/schema"
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
-	"net/http"
 )
 
 // Constants for use in database validation
@@ -28,13 +31,13 @@ func NewRoute(route string, handler http.Handler) WebAppRoute {
 }
 
 // define the custom route structs
-func CreateRoutes(router *mux.Router, driver *neo4j.DriverWithContext) *mux.Router {
+func CreateRoutes(router *mux.Router, ctx context.Context, driver neo4j.DriverWithContext) *mux.Router {
 
 	router.HandleFunc("/health-check", http.HandlerFunc(HealthCheckHandler))
 
 	router.HandleFunc(
 		"/api/data",
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { DataQueryHandler(w, r, driver) }),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { DataQueryHandler(w, r, ctx, driver) }),
 	)
 
 	return router
@@ -45,7 +48,7 @@ func HealthCheckHandler(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("OK"))
 }
 
-func DataQueryHandler(w http.ResponseWriter, r *http.Request, driver *neo4j.DriverWithContext) {
+func DataQueryHandler(w http.ResponseWriter, r *http.Request, ctx context.Context, driver neo4j.DriverWithContext) {
 	// decode the request
 	dataRequest := &GetReactionNetworkRequest{}
 	err := schema.NewDecoder().Decode(dataRequest, r.URL.Query())
@@ -57,14 +60,14 @@ func DataQueryHandler(w http.ResponseWriter, r *http.Request, driver *neo4j.Driv
 	}
 
 	// query the database for reactions
-	reactions, err := FindReactions(dataRequest, driver)
+	reaction, err := FindReaction(ctx, driver, dataRequest)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		w.Write([]byte("Something went wrong while fetching reaction data. Error message: " + err.Error()))
 	}
 
 	// write the response
-	response := GetReactionNetworkResponse{Reactions: reactions}
+	response := GetReactionNetworkResponse{Reaction: reaction}
 	responseString, err := json.Marshal(response)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -73,28 +76,99 @@ func DataQueryHandler(w http.ResponseWriter, r *http.Request, driver *neo4j.Driv
 	w.Write(responseString)
 }
 
-// let's hard code a reaction for now
-// TODO: hook up a database to allow for dynamically querying different reactions based on the input requests
-func FindReactions(req *GetReactionNetworkRequest, driver *neo4j.DriverWithContext) ([]Reaction, error) {
-
-	// define the substrates
-	pyr := Metabolite{ID: "C00032", SmilesString: "CC(=O)C(=O)[O-]"}
-	thi := Metabolite{ID: "C00068", SmilesString: "CC1=C(SC=[N+]1CC2=CN=C(N=C2N)C)CCOP(=O)(O)OP(=O)(O)O"}
-
-	// define the products
-	hoetThia := Metabolite{ID: "C05125", SmilesString: "CC1=C(SC(=[N+]1CC2=CN=C(N=C2N)C)C(C)O)CCOP(=O)(O)OP(=O)(O)O"}
-	co2 := Metabolite{ID: "C00011", SmilesString: "C(=O)=O"}
-
-	// define the enzymes
-	pyrDehy := Enzyme{ID: "1.2.4.1", Name: "pyruvate dehydrogenase"}
-	aceSynth := Enzyme{ID: "2.2.1.6", Name: "acetolactate synthase"}
-	pyrDecarb := Enzyme{ID: "4.1.1.1", Name: "pyruvate decarboxylase"}
-
-	rxn := Reaction{
-		Substrates: []Metabolite{pyr, thi},
-		Products:   []Metabolite{hoetThia, co2},
-		ID:         "R00014",
-		Enzymes:    []Enzyme{pyrDehy, aceSynth, pyrDecarb},
+func FindReaction(ctx context.Context, driver neo4j.DriverWithContext, req *GetReactionNetworkRequest) (Reaction, error) {
+  query := "MATCH (r:Reaction {id: $rxn_id}) -[:Reacts]-> (p:Metabolite) RETURN p.id as id, p.smiles_string as smiles_string"
+	substrateRecords, err := neo4j.ExecuteQuery(
+		ctx,
+		driver,
+		query,
+		map[string]any{"rxn_id": req.ReactionID},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		return Reaction{}, err
 	}
-	return []Reaction{rxn}, nil
+
+	substrates, err := constructMetabolites(substrateRecords)
+	if err != nil {
+		return Reaction{}, err
+	}
+
+  query = "MATCH (s:Metabolite) -[:Reacts]-> (r:Reaction {id: $rxn_id}) RETURN s.id as id, s.smiles_string as smiles_string"
+	productRecords, err := neo4j.ExecuteQuery(
+		ctx,
+		driver,
+		query,
+		map[string]any{"rxn_id": req.ReactionID},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		return Reaction{}, err
+	}
+
+	products, err := constructMetabolites(productRecords)
+	if err != nil {
+		return Reaction{}, err
+	}
+
+  query = "MATCH (r:Reaction {id: $rxn_id}) <-[:Catalyzes]- (e:Enzyme) RETURN e.id as id, e.name as name"
+	enzymeRecords, err := neo4j.ExecuteQuery(
+		ctx,
+		driver,
+		query,
+		map[string]any{"rxn_id": req.ReactionID},
+		neo4j.EagerResultTransformer,
+		neo4j.ExecuteQueryWithDatabase("neo4j"),
+	)
+	if err != nil {
+		return Reaction{}, err
+	}
+
+	if len(enzymeRecords.Records) == 0 {
+		// TODO: prob should just handle bad requests
+		panic("OH NO ENZYMES")
+	}
+	enzymes := make([]Enzyme, len(enzymeRecords.Records))
+	for index, record := range enzymeRecords.Records {
+		id, exists := record.Get("id")
+		if !exists {
+			panic("No id exists in a node, we done goofed")
+		}
+		name, exists := record.Get("name")
+		if !exists {
+			panic("No name exists in enzyme node, we done goofed")
+		}
+		enzymes[index] = Enzyme{ID: id.(string), Name: name.(string)}
+	}
+	return Reaction{
+		Substrates: substrates,
+		Products:   products,
+		Enzymes:    enzymes,
+		ID:         req.ReactionID,
+	}, nil
+
+}
+
+func constructMetabolites(result *neo4j.EagerResult) ([]Metabolite, error) {
+	if len(result.Records) == 0 {
+		// TODO: prob should just handle bad requests
+		panic("OH NO RXN METABOLITES")
+	}
+	metabolites := make([]Metabolite, len(result.Records))
+	for index, record := range result.Records {
+    log.Printf("record: %s", record)
+		id, exists := record.Get("id")
+		if !exists {
+			panic("No id exists in a node, we done goofed")
+		}
+		smilesString, exists := record.Get("smiles_string")
+		if !exists {
+			panic("No smiles exists in a node, we done goofed")
+		}
+		metabolites[index] = Metabolite{ID: id.(string), SmilesString: smilesString.(string)}
+	}
+	return metabolites, nil
+
 }

@@ -1,14 +1,11 @@
 package app
 
 type GetReactionNetworkRequest struct {
-	NetworkID   string   `schema,required:"network"`
-	Metabolites []string `schema:"metabolites"`
-	Enzymes     []string `schema:"enzymes"`
-	ReactionIDs []string `schema:"rxnIDs"`
+	ReactionID string `schema:"rxn_id"`
 }
 
 type GetReactionNetworkResponse struct {
-	Reactions []Reaction `json:"rxns"`
+	Reaction Reaction `json:"rxn"`
 }
 
 // Nested structures that support the main get/post requests/responses
