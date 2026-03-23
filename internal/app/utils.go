@@ -23,6 +23,8 @@ func FromSMILES(smiles string) Molecule {
 			bonds = append(bonds, Bond{FirstIndex: atomIndex, SecondIndex: atomIndex + 1, Order: Single})
 			atomIndex = atomIndex + len(branchMolecule.Atoms)
 		} else if strings.ContainsRune("BCNOPSFI", smilesChar) {
+			// TODO: figure out how to handle Cl and Br elements (additionally any two character elements)
+			// runes may not work for this...
 			if prevBond == nil {
 				bonds = append(bonds, Bond{FirstIndex: atomIndex, SecondIndex: atomIndex + 1, Order: Single})
 			} else {
@@ -39,5 +41,9 @@ func FromSMILES(smiles string) Molecule {
 			panic("Unknown smiles character, " + string(smilesChar) + ", encountered!")
 		}
 	}
+	// TODO: molecule ID should not be hardcoded here
+	// The database specific schema should be separated from this domain model
+	// e.g. the ID should get set by the database insert instead of dictated here
+	// refactor this so that ID is not on this domain model
 	return Molecule{ID: "1", Name: "", Atoms: atoms, Bonds: bonds}
 }
