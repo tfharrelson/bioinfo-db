@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -77,7 +78,7 @@ func DataQueryHandler(w http.ResponseWriter, r *http.Request, ctx context.Contex
 }
 
 func FindReaction(ctx context.Context, driver neo4j.DriverWithContext, req *GetReactionNetworkRequest) (Reaction, error) {
-  query := "MATCH (r:Reaction {id: $rxn_id}) -[:Reacts]-> (p:Metabolite) RETURN p.id as id, p.smiles_string as smiles_string"
+	query := "MATCH (r:Reaction {id: $rxn_id}) -[:Reacts]-> (p:Metabolite) RETURN p.id as id, p.smiles_string as smiles_string"
 	substrateRecords, err := neo4j.ExecuteQuery(
 		ctx,
 		driver,
@@ -95,7 +96,7 @@ func FindReaction(ctx context.Context, driver neo4j.DriverWithContext, req *GetR
 		return Reaction{}, err
 	}
 
-  query = "MATCH (s:Metabolite) -[:Reacts]-> (r:Reaction {id: $rxn_id}) RETURN s.id as id, s.smiles_string as smiles_string"
+	query = "MATCH (s:Metabolite) -[:Reacts]-> (r:Reaction {id: $rxn_id}) RETURN s.id as id, s.smiles_string as smiles_string"
 	productRecords, err := neo4j.ExecuteQuery(
 		ctx,
 		driver,
@@ -113,7 +114,7 @@ func FindReaction(ctx context.Context, driver neo4j.DriverWithContext, req *GetR
 		return Reaction{}, err
 	}
 
-  query = "MATCH (r:Reaction {id: $rxn_id}) <-[:Catalyzes]- (e:Enzyme) RETURN e.id as id, e.name as name"
+	query = "MATCH (r:Reaction {id: $rxn_id}) <-[:Catalyzes]- (e:Enzyme) RETURN e.id as id, e.name as name"
 	enzymeRecords, err := neo4j.ExecuteQuery(
 		ctx,
 		driver,
@@ -127,8 +128,7 @@ func FindReaction(ctx context.Context, driver neo4j.DriverWithContext, req *GetR
 	}
 
 	if len(enzymeRecords.Records) == 0 {
-		// TODO: prob should just handle bad requests
-		panic("OH NO ENZYMES")
+		return Reaction{}, fmt.Errorf("no enzymes found for reaction %s", req.ReactionID)
 	}
 	enzymes := make([]Enzyme, len(enzymeRecords.Records))
 	for index, record := range enzymeRecords.Records {
@@ -153,12 +153,11 @@ func FindReaction(ctx context.Context, driver neo4j.DriverWithContext, req *GetR
 
 func constructMetabolites(result *neo4j.EagerResult) ([]Metabolite, error) {
 	if len(result.Records) == 0 {
-		// TODO: prob should just handle bad requests
-		panic("OH NO RXN METABOLITES")
+		return nil, fmt.Errorf("no metabolites found")
 	}
 	metabolites := make([]Metabolite, len(result.Records))
 	for index, record := range result.Records {
-    log.Printf("record: %s", record)
+		log.Printf("record: %s", record)
 		id, exists := record.Get("id")
 		if !exists {
 			panic("No id exists in a node, we done goofed")
